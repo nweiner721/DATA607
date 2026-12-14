@@ -1,0 +1,701 @@
+---
+title: "Final Project - Language"
+format: html
+editor: visual
+echo: true
+---
+
+## Introduction
+
+Language is a tool invented by humanity to store and transfer information. Other animals have their own forms of communication, but other animals also have not "broken the fourth wall", so to say, on their existence on this planet. Language serves not only as a data transfer tools for humans to collaborate, but also as a means of storing culture. Different languages form to be drastically different due to geographic and historic reasons. However, as time has passed and society has continued to advance, we can now look at these languages right next to each other and try to develop a deeper sense of understanding for these tools.
+
+The job of a translator used to be one that required much experience and exposure to these various cultures, whether through academic study or lived experience. Now, we live in a time where a tool like Google Translate can be pulled up on a whim and anyone can communicate with someone else, without ever needing this translator skillset. and however similar the message being transferred may be, due to the cultural roots of the language it is spoken differently and can vary in structure or literal meaning. The goal of my final project for Data 607 is to use the analytical tools we have been studying over the semester to investigate this intersection between language and meaning.
+
+My main curiosity is focused on the idea of a "translation coefficient", or a numerical coefficient that can quantify how different languages may sprawl or compact their meaning into a set of words or symbols, with respect to another language. This value inherently exists at the intersection of languages and I believe can tell us something about the cultures being investigated.
+
+I plan to approach this by using a large dataset called the FLORES-200 to develop a baseline model of this translation coefficient, as well as explore how we can make the translation coefficient as valid as possible through different means of quantifying meaning (characters, words, and tokens). Once these coefficients are developed, I will apply them to an example outside of the baseline environment to test how effective they are.
+
+The main goal of this project for me is to explore as I develop. I will have micro-hypotheses as I go, but all the observations, discoveries, and statistical tests will be to ultimately drive this "translation coefficient".
+
+## The Code Base
+
+## Importing and Tidying
+
+NOTE: Be sure to run "install.packages("tok")" in Terminal before proceeding. This will be called upon later in the code.
+
+First we will download the FLORES-200 Dataset locally in order to develop our baselines.
+
+```{r}
+library(tidyverse)
+library(xml2)
+
+flores_url <- "https://dl.fbaipublicfiles.com/nllb/flores200_dataset.tar.gz"
+data_dir   <- "data"
+
+# Only download if we haven't already
+if (!dir.exists(file.path(data_dir, "flores200_dataset"))) {
+  dir.create(data_dir, showWarnings = FALSE)
+  tar_path <- file.path(data_dir, "flores200.tar.gz")
+  options(timeout = 600)                       # default is 60 seconds
+  download.file(flores_url, tar_path, mode = "wb")
+  untar(tar_path, exdir = data_dir)
+}
+```
+
+If you care to look now in the repository you can see that these files are saved as .dev. We will now need to develop a means to process this data into R. For this I will use a self-defined function.
+
+```{r}
+#Read the flores-200 documents into a tibble
+read_flores <- function(lang, split = "dev") {
+  file_name <- paste0(lang, ".", split)
+  file_path <- file.path("data", "flores200_dataset", split, file_name)
+  lines <- read_lines(file_path)
+  
+  tibble(
+    lang        = lang,
+    sentence_id = seq_along(lines),
+    text        = lines
+  )
+}
+
+read_flores("eng_Latn") |> head()
+```
+
+Now that we can see this function is working, I will use it to create the master dataframe for my baseline. I will be looking at 10 languages: English, Spanish, French, Swedish, Finnish, Russian, Arabic, Hindi, Japanese, and Chinese.
+
+```{r}
+langs <- c("eng_Latn", "spa_Latn", "fra_Latn", "swe_Latn", "fin_Latn",
+               "rus_Cyrl", "arb_Arab", "hin_Deva", "jpn_Jpan", "zho_Hans")
+
+flores <- map(langs, read_flores) |> list_rbind()
+
+count(flores,lang)
+```
+
+We can see that our function was successful and all sentences were broken out and appended into a long-format data frame.
+
+## Analysis - Words & Characters
+
+First we will do some exploratory analysis on words and characters. Different alphabets work differently, so before doing this I expect to see some skewed results. I would predict Chinese, Japanese, or Arabic present the least words and characters.
+
+I opt to remove spaces from characters so that I am not counting any dead space that might be skewing my results
+
+```{r}
+flores_counts <- flores |>
+  mutate(
+    n_words = str_count(text, "\\S+"),
+    n_chars = str_length(str_remove_all(text, "\\s")),
+    lang = case_match(
+        lang,
+        "zho_Hans" ~ "Chinese",
+        "jpn_Jpan" ~ "Japanese",
+        "arb_Arab" ~ "Arabic",
+        "hin_Deva" ~ "Hindi",
+        "eng_Latn" ~ "English",
+        "swe_Latn" ~ "Swedish",
+        "fin_Latn" ~ "Finnish",
+        "rus_Cyrl" ~ "Russian",
+        "spa_Latn" ~ "Spanish",
+        "fra_Latn" ~ "French"
+  )) 
+
+flores_counts |>
+  group_by(lang) |>
+  summarise(
+    mean_words = mean(n_words),
+    mean_chars = mean(n_chars)
+  ) |>
+  arrange(mean_words)
+
+```
+
+From this we can see that my assumption was correct: this initial analysis fails to capture the meaning within the sentence structure of Japanese and Chinese, due to the lack of spaces. Outside of those, we see Finnish and Arabic following, which I'm led to believe is due to the languages's abilities to pack multiple ideas or descriptors into a single word.
+
+Overall, this shows that right off the bat I cant rely on words as a meaningful metric given the language choices, so I will opt to use characters for now.
+
+```{r}
+flores_counts |>
+  group_by(lang) |>
+  summarise(
+    mean_words = mean(n_words),
+    mean_chars = mean(n_chars)
+  ) |>
+  arrange(mean_chars)
+```
+
+When we look at the characters used to convey sentences, we see Chinese and Japanese still leading significantly, followed by Arabic, Hindi, and English. This tells us that while the word analysis of the Asian languages is an artifact, the style of these language allows for more meaning to be packed into fewer symbols, albeit those symbols being more complex and plentiful than found in other alphabets.
+
+Another fascinating item with this is that there are \~2 mean words for Chinese but \~1 for Japanese. I will use this as an opportunity to peek under the hood a bit.
+
+```{r}
+flores_counts |>
+  filter(lang == "Chinese", n_words > 1) |>
+  select(sentence_id, n_words, text) |>
+  head(5)
+
+flores_counts |>
+  filter(lang == "Japanese", n_words > 1) |>
+  select(sentence_id, n_words, text) |>
+  head(5)
+```
+
+From this we can see that this is mostly due to the mixing of words from Romance languages being untranslatable. Some spaces get carried over from there, and it seems to impact the Chinese language more on average.
+
+At this point, I will save this .csv as a backup for the data, as it is smaller now in file size than in its raw form.
+
+```{r}
+dir.create("data_clean", showWarnings = FALSE)
+write_csv(flores, "data_clean/flores_10lang_dev.csv")
+```
+
+## Translation Coefficient - Characters
+
+Now I will look to generate my "translation coefficients". What these look at is, based on the FLORES-200 dataset,
+
+(characters of language A) / (characters of language B)
+
+For each pair of languages. This will give us our first model to understand language efficiency and a baseline for seeing how effective these coefficients will be in more practical applications.
+
+```{r}
+char_ratios <- flores_counts |>
+  inner_join(flores_counts, by = "sentence_id", relationship = "many-to-many", suffix = c("_a", "_b")) |>
+  select("sentence_id", "lang_a", "n_chars_a", "lang_b", "n_chars_b") |>
+  mutate(
+    ratio = n_chars_a/n_chars_b,
+    lang_full = str_c(lang_a,"-", lang_b))
+
+char_ratios_summary <- char_ratios |>
+  group_by(lang_a, lang_b) |>
+  summarise(
+    mean = mean(ratio),
+    median = median(ratio),
+    quartile25 = quantile(ratio, .25),
+    quartile75 = quantile(ratio, .75)
+  )
+
+char_ratios_summary
+```
+
+With this we can generate a heat map of all the different language relationships.
+
+```{r}
+lang_order <- char_ratios_summary |>
+  filter(lang_b == "English") |>
+  arrange(median) |>
+  pull(lang_a)
+
+char_ratios_summary |>
+  ungroup() |>
+  mutate(
+    lang_a = factor(lang_a, levels = lang_order),
+    lang_b = factor(lang_b, levels = lang_order)
+  ) |>
+  ggplot(aes(x = lang_b, y = lang_a, fill = median)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  geom_text(aes(label = sprintf("%.2f", median)), size = 3) +
+  scale_fill_gradient2(
+    low = "#2166AC", mid = "white", high = "#B2182B",
+    midpoint = 1, transform = "log",
+    limits = c(1/4, 4), oob = scales::squish,
+    breaks = c(1/4, 1/2, 1, 2, 4),
+    labels = c("¼×", "½×", "1×", "2×", "4×"),
+    name = "Character ratio\n(row ÷ column)"
+  ) +
+  coord_fixed() +
+  labs(
+    title = "How many characters does it take to say the same thing?",
+    subtitle = "Median Translation Coefficient based on Characters",
+    x = "Language B (denominator)",
+    y = "Language A (numerator)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid  = element_blank()
+  )
+```
+
+There are some interesting takeaways from this. Obviously Japanese and Chinese still take the cake in terms of character efficiency. However from this analysis we can also see some other languages that perform similarly to eachother: Spanish and French (Romance), Finnish and Russian, and Swedish and English (Germanic). Of the Latin alphabet languages, English appears to be the most efficient from a characters perspective. Lastly, in this analysis we can see that French and Spanish score as the least efficient from a characters perspective, pointing us to claim Romance languages use the most characters in aggregate.
+
+Now as you may be able to see from this analysis, the true crux of what we are investigating is not fully captured through just characters. Meaning can be stored very compactly in some languages (like Japanese and Chinese) and it skews the overall idea of "language efficiency". This is something that computer scientists have been tinkering with for years in their development of translation tools and language models. That's why the concept of "tokens" was created.
+
+## Analysis - Tokens
+
+Tokens are small nuggets of information (in this context, information on words) that can be converted into numeric matrices for computers to work with. For this project, we can use them to our benefit to serve as a proxy for word meaning within a sentence. Sometimes a token is a whole word, and sometimes a token is is different sections of meaning within a word (for example, unbelievable = "un" + "believ" + "able" in tokens). Tokens are especially valuable in our case because they lie between entire words and characters as a metric for evaluating translation efficiency. However, these tokens are created by a combination of people and training material, which can lead to bias, especially with less common languages. For this section, we will explore all this and more.
+
+First I will load in our tokenizer. to do this we need to make sure we have the library "tok". the tokenizer I will be using is "xlm-roberta-base", a multilingual model.
+
+```{r}
+library(tok)
+```
+
+```{r}
+tokenizer <- tok::tokenizer$from_pretrained("xlm-roberta-base")
+```
+
+We will now test this to make sure it works. I predict the word "fantastical" would break into 2 tokens, "fantastic" and "al". We should see 2 numeric values.
+
+```{r}
+enc <- tokenizer$encode("fantastical", add_special_tokens = FALSE) 
+enc$ids
+tokenizer$decode(enc$ids)
+
+```
+
+We see that "fantastical" was broken into 2 numeric values, 47823 and 289, which were then decoded by the tokenizer to show the words meaning again. We disabled "add_special_tokens" in order to prevent sentence starts and spaces from being counted.
+
+Now we will build the function that tokenizes our FLORES-200 SENTENCES.
+
+```{r}
+count_tokens <- function(x){
+  #tokenize the text row from dataset
+  flores_enc <- tokenizer$encode(x, add_special_tokens = FALSE)
+  #list out the encoded token values
+  token_list <- flores_enc$ids
+  #count the tokens
+  length(token_list)
+}
+
+#running the function across all rows to create new value, n_tokens
+flores_counts_tokens <- flores_counts |>
+  mutate(
+    n_tokens = map_int(text, count_tokens)
+  )
+
+```
+
+```{r}
+#looking at averages across all different values
+flores_counts_tokens |>
+  group_by(lang) |>
+  summarise(
+    avg_words = mean(n_words),
+    avg_chars = mean(n_chars),
+    avg_tokens = mean(n_tokens),
+    .groups = "drop"
+  ) |> 
+  arrange(avg_tokens)
+```
+
+As we can see, the tokens provides us a meaningful new value to assess languages with. From here we can tell that the tokens value is much more normalized than words or characters and that is by design. Through this I am led to believe that tokens distill meaning among languages as clearly as possible. Now let's look at some quick visualization of how these token values compare to our characters value that we were using before.
+
+```{r}
+ggplot(data = flores_counts_tokens, aes(x = n_chars, y = n_tokens, color = lang)) +
+  geom_point() + 
+  geom_smooth() +
+  labs(
+  title = "Token to Character: Quick glimpse",
+  x = "Characters",
+  y = "Tokens"
+  )
+```
+
+As we can see here, Japanese and Chinese have the sharpest lines in terms of tokens per character, followed by Arabic and Hindi, then the Latin alphabet languages. This points to similarities of the grouped languages, and may also point to some of the bias we discussed earlier. Ultimately, it points to the value of a token to give meaning beyond symbols or words.
+
+Let's think about these differences in context of LLM's. When LLM's are used in different languages, the user may experience a hidden "token tax" due to how their language is tokenized. Let's examine this graphically.
+
+```{r}
+# English token count per sentence, to sit beside every other language
+eng_tokens <- flores_counts_tokens |>
+  filter(lang == "English") |>
+  select(sentence_id, eng_tokens = n_tokens)
+
+token_tax <- flores_counts_tokens |>
+  filter(lang != "English") |>
+  left_join(eng_tokens, by = "sentence_id") |>
+  mutate(tax = n_tokens / eng_tokens) |>
+  group_by(lang) |>
+  mutate(panel = sprintf("%s  (median %.2f×)", lang, median(tax))) |>
+  ungroup() |>
+  mutate(panel = fct_reorder(panel, tax, .fun = median))
+
+ggplot(token_tax, aes(x = eng_tokens, y = n_tokens)) +
+  geom_point(alpha = 0.15, size = 0.8, color = "#2166AC") +
+  geom_abline(slope = 1, intercept = 0,
+              linetype = "dashed", color = "grey40") +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE,
+              color = "#B2182B", linewidth = 0.8) +
+  facet_wrap(~ panel, nrow = 3) +
+  labs(
+    title = "The token tax: same sentence, different price",
+    subtitle = "Each dot is one FLORES-200 sentence. Above the dashed line = more tokens than English.\nTokenizer: XLM-RoBERTa (multilingual)",
+    x = "English tokens",
+    y = "Tokens in this language"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    strip.text = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+```
+
+This shows that, based on the XLM-RoBERTa tokenizer, Hindi and French add the most tax due to tokenization, while Chinese charges less. I would've hypothesized Chinese and Japanese cost more, but I think our lowest 3 (Chinese, Swedish, and Japanese) tell us something about how the tokenizer was created. This tokenizer could be biased towards Chinese training media, which may have imparted more precise tokenization than other languages. This also may not be indicative of the tokenizers that modern LLM's are using, so I am unsure how this affects the actual models that dominate the AI industry.
+
+## Translation Coefficient - Tokens
+
+Now with our token values, we will recreate our heatmap from earlier in order to compare and contrast translation coefficients.
+
+```{r}
+char_tokens_ratios <- flores_counts_tokens |>
+  inner_join(flores_counts_tokens, by = "sentence_id", relationship = "many-to-many", suffix = c("_a", "_b")) |>
+  select("sentence_id", "lang_a", "n_chars_a", "n_tokens_a", "lang_b", "n_chars_b", "n_tokens_b") |>
+  mutate(
+    char_ratio = n_chars_a/n_chars_b,
+    token_ratio = n_tokens_a/n_tokens_b,
+    lang_full = str_c(lang_a,"-", lang_b))
+
+char_tokens_ratios_summary <- char_tokens_ratios |>
+  group_by(lang_a, lang_b) |>
+  summarise(
+    char_mean = mean(char_ratio),
+    char_median = median(char_ratio),
+    char_quartile25 = quantile(char_ratio, .25),
+    char_quartile75 = quantile(char_ratio, .75),
+    token_mean = mean(token_ratio),
+    token_median = median(token_ratio),
+    token_quartile25 = quantile(token_ratio, .25),
+    token_quartile75 = quantile(token_ratio, .75)
+  ) |>
+  pivot_longer(
+    cols = -c(lang_a, lang_b),
+    names_to = c("metric", ".value"),
+    names_sep = "_"
+    )
+
+char_tokens_ratios_summary|>
+  mutate(
+    lang_a = factor(lang_a, levels = lang_order),
+    lang_b = factor(lang_b, levels = lang_order),
+    metric = case_match(metric,
+                        "char"  ~ "Characters",
+                        "token" ~ "Tokens (XLM-RoBERTa)")
+  ) |>
+  ggplot(aes(x = lang_b, y = lang_a, fill = median)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  geom_text(aes(label = sprintf("%.2f", median)), size = 2.4) +
+  scale_fill_gradient2(
+    low = "#2166AC", mid = "white", high = "#B2182B",
+    midpoint = 1, transform = "log",
+    limits = c(1/4, 4), oob = scales::squish,
+    breaks = c(1/4, 1/2, 1, 2, 4),
+    labels = c("¼×", "½×", "1×", "2×", "4×"),
+    name = "Ratio\n(row ÷ column)"
+  ) +
+  facet_wrap(~ metric, nrow = 1) +
+  coord_fixed() +
+  labs(
+    title = "From drastic to normalized",
+    subtitle = "Median per-sentence ratio, FLORES-200 dev. Same languages, same order, same color scale.",
+    x = "Language B (denominator)",
+    y = "Language A (numerator)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid  = element_blank(),
+    strip.text  = element_text(face = "bold", size = 12)
+  )
+```
+
+As we can see, a lot of the trends from our original model completely fall apart in the new model, and the extremes also smooth out. This corrects our observation of how heavily weighted the Asian languages were, and points us to a model that is likely more effective at determining translation efficacy. For now though, we just know the model is a lot smoother.
+
+Now, lets generate a gradient visual for our new model to observe this smoothing better.
+
+```{r}
+token_order <- char_tokens_ratios_summary |>
+  filter(metric == "token", lang_b == "English") |>
+  arrange(median) |>
+  pull(lang_a)
+
+char_tokens_ratios_summary |>
+  filter(metric == "token") |>
+  mutate(
+    lang_a = factor(lang_a, levels = token_order),
+    lang_b = factor(lang_b, levels = token_order)
+  ) |>
+  ggplot(aes(x = lang_b, y = lang_a, fill = median)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  geom_text(aes(label = sprintf("%.2f", median)), size = 3) +
+  scale_fill_gradient2(
+    low = "#2166AC", mid = "white", high = "#B2182B",
+    midpoint = 1, transform = "log",
+    limits = c(1/4, 4), oob = scales::squish,
+    breaks = c(1/4, 1/2, 1, 2, 4),
+    labels = c("¼×", "½×", "1×", "2×", "4×"),
+    name = "Token ratio\n(row ÷ column)"
+  ) +
+  coord_fixed() +
+  labs(
+    title = "How many tokens does it take to say the same thing?",
+    subtitle = "Median per-sentence token ratio (row ÷ column), FLORES-200 dev",
+    x = "Language B (denominator)",
+    y = "Language A (numerator)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid  = element_blank()
+  )
+```
+
+This style tells us a whole different story than before, pointing us in the direction that French or Hindi could be less "efficient" languages in aggregate.
+
+## Translation Coefficient - Statistically Significant?
+
+Now we can ask is there a statistically significant shift from using one ratio value over the other? To do this, we will look at different language's ratio to English. We will use the Wilcox test, Holm-adjusted, alpha = 0.05.
+
+```{r}
+char_tokens_stat <- char_tokens_ratios |>
+  filter(lang_b == "English") |>
+  filter(lang_a != "English") |>
+  mutate(
+    log_char_ratio = log(char_ratio),
+    log_token_ratio = log(token_ratio),
+    log_ratio_diff = log_char_ratio - log_token_ratio
+  ) |>
+  group_by(lang_a) |>
+  summarise(
+    median_diff = median(log_ratio_diff),
+    median_diff_true = exp(median_diff),
+    p_val = wilcox.test(log_ratio_diff)$p.value
+  ) |>
+  mutate(
+    p_val_adj = p.adjust(p_val, method = "holm"),
+    stat_sig_tf = p_val_adj <0.05
+        )
+
+char_tokens_stat|>
+  select(lang_a, median_diff_true, p_val_adj, stat_sig_tf )
+```
+
+As we can see here, comparing the two coefficients for English translation, all languages except for Finnish and Spanish show significant difference between the coefficients. Particularly Chinese and Japanese, as we know from earlier the less symbols affected the impact of using tokens instead. We can also understand from looking at the median_diff for Finnish and Spanish, there is an almost negligible difference between the two coefficients, likely due to similar token and character structure despite language differences.
+
+With this information, I am led to believe that the token-based translation coefficients are not only significantly different than the character-based translation coefficient, but also more effective at modeling translation in a real application.
+
+## Understanding Translation Coefficient in UDHR Context
+
+To observe these coefficient's efficacy, we will be looking at applying them to the Universal Declaration of Human Rights (UDHR). The UDHR was established in 1948 following World War II, and it aims to identify the universal basic rights and fundamental freedoms that all individuals should be granted. As it is a universal declaration, it exists in many as 578 different languages, so for our case it serves as a strong testing ground for the prior analysis conducted in this code base.
+
+First we will download the raw .xml files.
+
+```{r}
+udhr_keys <- c("eng", "spa", "hin", "cmn_hans", "swe", "fin", "rus", "arb", "jpn", "fra")
+udhr_dir  <- "data/udhr"
+
+# Only download if we haven't already
+if (!dir.exists(udhr_dir)) dir.create(udhr_dir, recursive = TRUE)
+
+for (k in udhr_keys) {
+  url  <- paste0("https://efele.net/udhr/d/udhr_", k , ".xml")
+  dest <- file.path(udhr_dir, paste0("udhr_", k, ".xml" ))
+  if (!file.exists(dest)) download.file(url, dest, mode = "wb")
+}
+
+
+```
+
+Now to tidy this data. I want to first experiment with extracting data from xml's, using functions from the xml2 library.
+
+```{r}
+UDHR_eng <- read_xml("data/udhr/udhr_eng.xml") |>
+  xml_ns_strip() |>
+  xml_find_all("//para") |>
+  xml_text()
+
+head(UDHR_eng, 2)
+```
+
+Now that we see that this method works, we can create a more powerful pipeline to generate a full dataframe from these .xml files.
+
+```{r}
+#Pull out paragraphs for UDHR, get all the paragraphs in one dataframe
+udhr_text <- map(udhr_keys, \(k) {
+  txt <- read_xml(file.path(udhr_dir, paste0("udhr_", k, ".xml"))) |>
+    xml_ns_strip() |>
+    xml_find_all("//para") |>
+    xml_text()
+  tibble(lang = k, text = txt)
+}) |>
+  list_rbind()
+
+udhr_text
+```
+
+Continuing our tidying, we will look to get our translation coefficient values for the UHDR that we can then join with our FLORES-200 coefficients.
+
+```{r}
+
+#now we will look to manipulate the data into the appropriate character and token columns, using the token function from earlier 
+udhr_text2 <- udhr_text |>
+  mutate(
+    n_chars = str_length(str_remove_all(text, "\\s")),
+    n_tokens = map_int(text, count_tokens)
+  ) |>
+  group_by(lang) |>
+  summarise(
+    total_char = sum(n_chars),
+    total_tokens = sum(n_tokens)
+  ) |>
+  mutate(
+    lang = case_match(
+      lang,
+      "cmn_hans" ~ "Chinese",
+      "jpn" ~ "Japanese",
+      "arb" ~ "Arabic",
+      "hin" ~ "Hindi",
+      "eng" ~ "English",
+      "swe" ~ "Swedish",
+      "fin" ~ "Finnish",
+      "rus" ~ "Russian",
+      "spa" ~ "Spanish",
+      "fra" ~ "French"
+      )
+  )
+  
+udhr_text3 <- udhr_text2 |>
+  cross_join(udhr_text2, suffix = c("_a","_b")) |>
+  mutate(
+    char_ratio_UDHR = total_char_a/total_char_b,
+    token_ratio_UDHR = total_tokens_a/total_tokens_b
+  ) |>
+  select(lang_a, lang_b, char_ratio_UDHR, token_ratio_UDHR)
+
+udhr_text3
+```
+
+```{r}
+UDHR_FLORES <- char_tokens_ratios_summary |>
+select(lang_a, lang_b, metric, median) |>
+  pivot_wider( names_from = metric, values_from = median) |>
+  rename(
+    "char_ratio_FLORES" = "char",
+    "token_ratio_FLORES" = "token"
+  ) |>
+  inner_join(udhr_text3, by = c("lang_a","lang_b"))
+
+  UDHR_FLORES
+```
+
+Now with everything in the same place ,we can look to do some more powerful data visualization and analysis. We will start with heat maps.
+
+```{r}
+#For Character Heatmap
+UDHR_FLORES |>
+  select(lang_a, lang_b, FLORES = char_ratio_FLORES, UDHR = char_ratio_UDHR) |>
+  pivot_longer(c(FLORES, UDHR), names_to = "source", values_to = "ratio") |>
+  mutate(
+    lang_a = factor(lang_a, levels = lang_order),
+    lang_b = factor(lang_b, levels = lang_order)
+  ) |>
+  ggplot(aes(x = lang_b, y = lang_a, fill = ratio)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  geom_text(aes(label = sprintf("%.2f", ratio)), size = 2.4) +
+  scale_fill_gradient2(
+    low = "#2166AC", mid = "white", high = "#B2182B",
+    midpoint = 1, transform = "log",
+    limits = c(1/4, 4), oob = scales::squish,
+    breaks = c(1/4, 1/2, 1, 2, 4),
+    labels = c("¼×", "½×", "1×", "2×", "4×"),
+    name = "Character ratio\n(row ÷ column)"
+  ) +
+  facet_wrap(~ source, nrow = 1) +
+  coord_fixed() +
+  labs(
+    title = "Character coefficients: FLORES vs UDHR",
+    subtitle = "FLORES = median per-sentence ratio; UDHR = whole-document ratio",
+    x = "Language B (denominator)",
+    y = "Language A (numerator)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid  = element_blank(),
+    strip.text  = element_text(face = "bold", size = 12)
+  )
+```
+
+Visually, these two heat maps look very similar except for a few noticeable differences. However, the already skewed nature of these heatmaps might be hiding some of the imperfections, it is hard to say with only this visual.
+
+Now to do the same with tokens.
+
+```{r}
+UDHR_FLORES |>
+  select(lang_a, lang_b, FLORES = token_ratio_FLORES, UDHR = token_ratio_UDHR) |>
+  pivot_longer(c(FLORES, UDHR), names_to = "source", values_to = "ratio") |>
+  mutate(
+    lang_a = factor(lang_a, levels = token_order),
+    lang_b = factor(lang_b, levels = token_order)
+  ) |>
+  ggplot(aes(x = lang_b, y = lang_a, fill = ratio)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  geom_text(aes(label = sprintf("%.2f", ratio)), size = 2.4) +
+  scale_fill_gradient2(
+    low = "#2166AC", mid = "white", high = "#B2182B",
+    midpoint = 1, transform = "log",
+    limits = c(1/4, 4), oob = scales::squish,
+    breaks = c(1/4, 1/2, 1, 2, 4),
+    labels = c("¼×", "½×", "1×", "2×", "4×"),
+    name = "Token ratio\n(row ÷ column)"
+  ) +
+  facet_wrap(~ source, nrow = 1) +
+  coord_fixed() +
+  labs(
+    title = "Token coefficients: FLORES vs UDHR",
+    subtitle = "FLORES = median per-sentence ratio; UDHR = whole-document ratio",
+    x = "Language B (denominator)",
+    y = "Language A (numerator)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid  = element_blank(),
+    strip.text  = element_text(face = "bold", size = 12)
+  )
+```
+
+The differences are much more noticeably here, likely due to the smoothness of the token based coefficient. With the values being more normalized, error is much more noticeable in a visual like this.
+
+We will look to generate a different visual to try to embody what these heat maps are actually telling us.
+
+```{r}
+UDHR_FLORES |>
+  filter(lang_a != lang_b) |>
+  pivot_longer(
+    c(char_ratio_FLORES, token_ratio_FLORES, char_ratio_UDHR, token_ratio_UDHR),
+    names_to = c("metric", "source"),
+    names_pattern = "(char|token)_ratio_?(FLORES)?"
+  ) |>
+  mutate(source = if_else(source == "FLORES", "FLORES", "UDHR")) |>
+  pivot_wider(names_from = source, values_from = value) |>
+  ggplot(aes(x = FLORES, y = UDHR)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_point(alpha = 0.6) +
+  scale_x_log10() +
+  scale_y_log10() +
+  facet_wrap(~ metric, labeller = as_labeller(c(char = "Characters", token = "XLM-R tokens"))) +
+  labs(
+    title = "Do FLORES coefficients hold up on the UDHR?",
+    subtitle = "Each point is a language pair; dashed line = perfect agreement",
+    x = "FLORES coefficient (median ratio)",
+    y = "UDHR coefficient (whole-document ratio)"
+  ) +
+  theme_minimal()
+```
+
+With this visual, we can see better the relationship between the median FLORES coefficient and the various UHDR coefficients. Both graphs appear to show about the same deviation from perfect agreement, but the form of the visual changes with the style of coefficient.
+
+For characters, we see clusters of 5-7 different language pairings scattered throughout the line with a larger clump in the middle. This characterizes the more drastic nature of the character-based coefficient, where despite the clump of languages in the middle (likely due to Latin alphabet-based coefficients) there are still some characteristic differences.
+
+For tokens, we see that smoothness take shape through this graph. The translation coefficients are much more normalized and centralized due to the meaning within the sentences being better quantified. It shows about the same level of deviation, but tighter. This again shows that the token-based translation coefficient is the best means of looking at translation efficacy without getting muddied in the complexity of different alphabets.
+
+Lastly, these visuals show us that our FLORES-200 based translation coefficient models hold up when presented with a real example. Not only was it a real example, but it was about 60 paragraphs worth of information that still followed the models that were developed on lines of text.
+
+## Conclusion
+
+When thinking about language, it can be hard to think of it in an analytical or data-centric sense. It is what we do everyday in order to connect, to laugh, to cry, or anything in between. However, our brains eventually developed these skills as a means of doing thing as efficiently as possible, conserving energy and preserving the tribe. As we now get to live in a time of deep efficiency and quality of life, we can actually start to be critical of a tool like language that may not always operate the most efficiently. To analyze the spaces in between languages can hold truths that allow us to understand more about how we communicate today, while also pointing to how communication can change in the future.
+
+It is interesting to look at the tokenization of words with the advent of AI as a tool. Our native tongues are now able to be translated to computer-speak which opens a whole new world of communication and efficiency. However, in this process we may encounter bias from those who are developing the tools: The English and Chinese models may favor their respective languages due to training material, and this could affect how much it costs to use these tools in aggregate. While 1.29x may seem minuscule at the individual scale, if the entirety of France is spending 100 million USD in tokens a year, they are (based on our model) spending an additional 29 million more USD than if they used English in these models. This framing shows an ethical dilemma for LLM companies that they must address through the rigor in which they train their tokenization systems. And I think these LLM companies could use a similar FLORES-200 baseline in order to strive to have no token tax, or at least compensate based on these taxes.
+
+When looking at the token-based translation coefficient we can see that in aggregate, Hindi and French use more tokens than other languages while English and Chinese use less tokens. Even if we assume this to be just an artifact of the tokenizer, when looking at our character-based translation coefficient, French uses more characters as well (which if you've ever heard spoken french you'd know most of them are silent anyways). What does this tell us about language? Does this tell us French people on average are burning more calories writing things down than other cultures, or that this affects some way in which they talk? I don't think it tells us anything as clear as that, but it points to something larger.
+
+Let's say you have an axe that is designed for chopping wood. Maybe this axe is an heirloom, and your grandfather made the handle out of an oak tree from his childhood home that he used to play in. Maybe also this handle is bottom heavy, and perhaps a little chipped where you would hold it. The tool is no longer the most efficient for the job, but it may still be the one you reach for due to what it represents to you. In a way, maybe the numbers separating any of these coefficients from a value of 1 capture some of that essence. Maybe the French and Hindi languages carry some cultural pride and baggage that presents itself in this coefficient? Maybe you could argue that English and Chinese have a vacuum of this same cultural pride/baggage within their language, pointing to a more utilitarian approach of language? That's not for me to answer as an aspiring data scientist, but I do feel slightly that this data allows that door to open.
